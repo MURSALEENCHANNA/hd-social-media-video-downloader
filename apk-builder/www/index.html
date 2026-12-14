@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#080b14" />
+    <meta name="description" content="Download public videos from YouTube, Instagram, TikTok and Snapchat in HD and 2K." />
+    <title>HD Video Grabber — YouTube, Instagram, TikTok, Snapchat</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/capacitor-bridge.js"></script>
+  </head>
+  <body>
+    <div class="glow glow-a" aria-hidden="true"></div>
+    <div class="glow glow-b" aria-hidden="true"></div>
+
+    <div class="shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="HD Video Grabber home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" />
+            </svg>
+          </span>
+          <span class="brand-text">HD Video <strong>Grabber</strong></span>
+        </a>
+        <div class="engine-pill" id="engine-pill">
+          <span class="dot"></span><span id="engine-text">Checking engine…</span>
+        </div>
+      </header>
+
+      <main>
+        <section class="hero">
+          <span class="eyebrow">FAST • SIMPLE • HD &amp; 2K</span>
+          <h1>Save the video.<br /><span class="accent-text">Keep the quality.</span></h1>
+          <p class="lede">
+            Paste a link from YouTube, Instagram, TikTok or Snapchat Spotlight
+            and download the best available version in seconds.
+          </p>
+        </section>
+
+        <section class="converter" aria-label="Video downloader">
+          <div class="card">
+            <div class="platform-row" role="group" aria-label="Choose platform">
+              <button class="platform active" data-platform="youtube" type="button">
+                <span class="p-logo yt">▶</span><span>YouTube</span>
+              </button>
+              <button class="platform" data-platform="instagram" type="button">
+                <span class="p-logo ig">◎</span><span>Instagram</span>
+              </button>
+              <button class="platform" data-platform="tiktok" type="button">
+                <span class="p-logo tt">♪</span><span>TikTok</span>
+              </button>
+              <button class="platform" data-platform="snapchat" type="button">
+                <span class="p-logo sc">👻</span><span>Snapchat</span>
+              </button>
+            </div>
+
+            <form id="url-form" class="url-form" autocomplete="off">
+              <label class="sr-only" for="video-url">Video link</label>
+              <div class="input-wrap">
+                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2" />
+                  <path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2" />
+                </svg>
+                <input
+                  id="video-url"
+                  name="url"
+                  type="url"
+                  inputmode="url"
+                  spellcheck="false"
+                  placeholder="Paste a YouTube, Instagram, TikTok or Snapchat link…"
+                />
+              </div>
+              <button class="btn btn-secondary" id="fetch-btn" type="submit">
+                <span class="btn-label">Get video</span>
+                <span class="spinner" aria-hidden="true"></span>
+              </button>
+            </form>
+
+            <p class="hint" id="platform-hint">YouTube links: youtube.com/watch?v=… or youtu.be/…</p>
+            <p class="hint save-location" id="save-location">Finished videos are saved to your Downloads folder.</p>
+
+            <div class="quality-block" id="quality-block" hidden>
+              <div class="section-label">Choose quality</div>
+              <div class="quality-row" role="group" aria-label="Choose download quality">
+                <button class="quality" data-quality="best" type="button">
+                  <strong>Best</strong><small>Highest available</small>
+                </button>
+                <button class="quality" data-quality="q2k" type="button">
+                  <strong>2K</strong><small>1440p</small>
+                </button>
+                <button class="quality active" data-quality="q1080" type="button">
+                  <strong>Full HD</strong><small>1080p</small>
+                </button>
+                <button class="quality" data-quality="q720" type="button">
+                  <strong>HD</strong><small>720p</small>
+                </button>
+                <button class="quality" data-quality="audio" type="button">
+                  <strong>Audio</strong><small>MP3</small>
+                </button>
+              </div>
+            </div>
+
+            <div class="preview" id="preview" hidden>
+              <div class="thumb-frame">
+                <img id="thumb" alt="" />
+                <span class="duration" id="duration">0:00</span>
+              </div>
+              <div class="preview-body">
+                <span class="platform-tag" id="platform-tag">YouTube</span>
+                <h2 id="video-title">—</h2>
+                <p id="video-meta">—</p>
+                <p class="quality-note" id="quality-note"></p>
+              </div>
+            </div>
+
+            <div class="alert" id="alert" hidden role="alert">
+              <span class="alert-icon" aria-hidden="true">!</span>
+              <span id="alert-text"></span>
+            </div>
+
+            <div class="progress-panel" id="progress-panel" hidden>
+              <div class="progress-head">
+                <span id="progress-status">Preparing download…</span>
+                <strong id="progress-percent">0%</strong>
+              </div>
+              <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+              <div class="progress-foot">
+                <span id="progress-speed">—</span>
+                <span id="progress-eta"></span>
+              </div>
+            </div>
+
+            <div class="result" id="result" hidden>
+              <span class="result-check" aria-hidden="true">✓</span>
+              <div class="result-text">
+                <strong id="result-heading">Saved to Downloads</strong>
+                <span id="result-name">video.mp4</span>
+                <small id="result-size"></small>
+                <small id="result-path"></small>
+              </div>
+              <div class="result-actions">
+                <button class="btn btn-primary" id="folder-btn" type="button">Open folder</button>
+                <button class="btn btn-ghost" id="save-btn" type="button">Save via browser</button>
+              </div>
+            </div>
+
+            <div class="actions">
+              <button class="btn btn-primary btn-wide" id="download-btn" type="button" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" />
+                </svg>
+                <span id="download-label">Download in best quality</span>
+              </button>
+              <button class="btn btn-ghost" id="reset-btn" type="button" hidden>New link</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="steps" aria-label="How it works">
+          <div class="step"><span class="step-num">01</span><strong>Paste a link</strong><p>From any of the four supported apps.</p></div>
+          <div class="step"><span class="step-num">02</span><strong>Pick quality</strong><p>Best, 2K, 1080p, 720p or audio.</p></div>
+          <div class="step"><span class="step-num">03</span><strong>Save it</strong><p>One click and the file is yours.</p></div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <p>Use this only for videos you own or have permission to save. Respect copyright and each platform’s terms.</p>
+        <p class="footer-sub">Public posts only • Private stories, login-gated and DRM-protected content are not supported.</p>
+      </footer>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

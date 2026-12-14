@@ -1,0 +1,16 @@
+{
+  "appId": "com.hdvideo.grabber",
+  "appName": "HD Video Grabber",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": true
+  },
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "Browser": {
+      "presentationStyle": "fullscreen"
+    }
+  }
+}
