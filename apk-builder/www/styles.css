@@ -193,17 +193,15 @@ body {
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 .p-logo {
-  width: 22px; height: 22px;
+  width: 24px; height: 24px;
   display: grid; place-items: center;
   border-radius: 6px;
-  color: #fff;
+  overflow: hidden;
   flex: none;
 }
-.p-logo svg { width: 14px; height: 14px; display: block; }
-.p-logo.yt { background: #ff0033; }
-.p-logo.ig { background: radial-gradient(circle at 30% 110%, #feda75 0%, #d62976 45%, #962fbf 70%, #4f5bd5 100%); }
-.p-logo.tt { background: #010101; }
-.p-logo.sc { background: #fffc00; color: #16181d; }
+.p-logo img { width: 100%; height: 100%; display: block; object-fit: contain; }
+.p-logo.tt { background: #fff; padding: 2px; }
+.p-logo.tt img { border-radius: 50%; }
 
 .url-form {
   display: flex;
