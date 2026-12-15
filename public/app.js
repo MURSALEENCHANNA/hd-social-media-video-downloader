@@ -301,6 +301,8 @@ async function pollJob() {
       els.progressStatus.textContent = 'Finding the best stream…';
     } else if (job.status === 'retrying') {
       els.progressStatus.textContent = 'Retrying with another connection…';
+    } else if (job.status === 'finalizing') {
+      els.progressStatus.textContent = 'Optimizing for playback…';
     }
 
     const percent = Math.max(0, Math.min(100, Number(job.progress) || 0));

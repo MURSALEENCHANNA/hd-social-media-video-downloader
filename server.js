@@ -60,13 +60,71 @@ try {
 }
 
 /* ------------------------------------------------------------------ *
+ * Playback compatibility. yt-dlp copies streams as-is, so some sources
+ * (TikTok/Instagram HEVC, YouTube VP9/AV1) end up inside an MP4 that
+ * many phones and desktop players cannot decode, which looks like
+ * "audio plays but the picture stays black". Re-encode only when needed.
+ * ------------------------------------------------------------------ */
+function probeCodecs(file) {
+  return new Promise((resolve) => {
+    if (!ffmpegBin) return resolve({ video: null, audio: null });
+    const child = spawn(ffmpegBin, ['-hide_banner', '-i', file], { windowsHide: true });
+    let out = '';
+    child.stderr.on('data', (chunk) => { out += chunk.toString(); });
+    child.on('error', () => resolve({ video: null, audio: null }));
+    child.on('close', () => {
+      const video = out.match(/Video:\s*([a-zA-Z0-9]+)/);
+      const audio = out.match(/Audio:\s*([a-zA-Z0-9]+)/);
+      resolve({
+        video: video ? video[1].toLowerCase() : null,
+        audio: audio ? audio[1].toLowerCase() : null,
+      });
+    });
+  });
+}
+
+function transcodeForPlayback(input, output) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-i', input,
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '192k',
+      '-movflags', '+faststart',
+      output,
+    ];
+    const child = spawn(ffmpegBin, args, { windowsHide: true });
+    let err = '';
+    child.stderr.on('data', (chunk) => { err += chunk.toString(); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`FFmpeg conversion failed: ${err.slice(-300)}`));
+    });
+  });
+}
+
+async function ensurePlayable(file, jobId) {
+  if (!ffmpegBin) return file;
+  const { video, audio } = await probeCodecs(file);
+  const videoOk = !video || video === 'h264';
+  const audioOk = !audio || ['aac', 'mp3'].includes(audio);
+  if (videoOk && audioOk) return file;
+
+  const output = path.join(TMP_DIR, `${jobId}.playable.mp4`);
+  await transcodeForPlayback(file, output);
+  await fsp.rm(file, { force: true }).catch(() => {});
+  return output;
+}
+
+/* ------------------------------------------------------------------ *
  * Download configuration
  * ------------------------------------------------------------------ */
 const FORMATS = {
-  best: 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best',
-  q2k: 'bestvideo[height<=1440][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1440]+bestaudio/best[height<=1440]/best',
-  q1080: 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best',
-  q720: 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best',
+  best: 'bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best',
+  q2k: 'bestvideo[height<=1440][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=1440][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1440]+bestaudio/best[height<=1440]/best',
+  q1080: 'bestvideo[height<=1080][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best',
+  q720: 'bestvideo[height<=720][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best',
   audio: 'bestaudio/best',
 };
 
@@ -277,8 +335,13 @@ async function runJob(job) {
 
         job.status = attempt === 0 ? 'downloading' : 'retrying';
         const result = await ytdlp.downloadAsync(job.url, options);
-        const file = (result.filePaths || []).find((p) => p && fs.existsSync(p));
-        if (!file) throw new Error('Download finished but no file was produced.');
+        const downloaded = (result.filePaths || []).find((p) => p && fs.existsSync(p));
+        if (!downloaded) throw new Error('Download finished but no file was produced.');
+
+        job.progress = 99;
+        job.status = 'finalizing';
+        const file =
+          job.quality === 'audio' ? downloaded : await ensurePlayable(downloaded, job.id);
 
         const meta = (result.info || []).find((item) => item?.title) || {};
         const ext = path.extname(file).slice(1) || 'mp4';
