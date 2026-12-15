@@ -30,8 +30,6 @@ const els = {
   downloadBtn: $('download-btn'),
   downloadLabel: $('download-label'),
   resetBtn: $('reset-btn'),
-  enginePill: $('engine-pill'),
-  engineText: $('engine-text'),
 };
 
 const PLATFORM_NAMES = {
@@ -368,17 +366,3 @@ els.folderBtn.addEventListener('click', async () => {
   }
 });
 els.resetBtn.addEventListener('click', resetAll);
-
-/* ---------------------------------------------------------------- */
-api('/api/health')
-  .then((health) => {
-    const online = health.ok && health.youtube !== 'engine unavailable';
-    els.enginePill.classList.add(online ? 'online' : 'offline');
-    els.engineText.textContent = online
-      ? `${health.youtube}${health.ffmpeg ? ' • FFmpeg ready' : ' • FFmpeg missing'}`
-      : 'Engine unavailable — run npm run setup';
-  })
-  .catch(() => {
-    els.enginePill.classList.add('offline');
-    els.engineText.textContent = 'Engine offline';
-  });
