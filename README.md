@@ -85,7 +85,8 @@ To rebuild the APK after changing web files, update `apk-builder\www\` and run:
 
 - **"FFmpeg missing" in the status pill** — run `npm run setup`, then restart the server.
 - **"The site blocked metadata extraction"** — sites occasionally rate-limit; wait a minute and retry.
-- **"This video needs sign-in or is private"** — the app intentionally does not use browser cookies or login credentials.
+- **"YouTube is temporarily asking this server to prove it is not a bot"** — YouTube flags shared datacenter IPs (Railway, Render, Fly). The server already retries with several player clients; if it keeps happening, give it a `cookies.txt` from a throwaway Google account and set `YTDLP_COOKIES` to the file path (or to the cookie text itself, or its base64 form). This is the reliable fix for hosted deployments.
+- **"This video needs sign-in or is private"** — genuinely private, age-gated or members-only video. Public links only.
 - **YouTube links fail after a while** — run `npm run setup` again to refresh the bundled `yt-dlp` binary.
 - **Port already in use** — start with another port, e.g. `PORT=4000 npm start` (on Windows PowerShell: `$env:PORT=4000; npm start`).
 

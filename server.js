@@ -24,6 +24,32 @@ const HOSTED = Boolean(
 
 await fsp.mkdir(TMP_DIR, { recursive: true });
 
+/* ------------------------------------------------------------------ *
+ * Optional YouTube cookies. Datacenter IPs (Railway, Render, Fly) are
+ * frequently hit with "Sign in to confirm you're not a bot". Supplying
+ * a cookies.txt (exported from a throwaway Google account) fixes that.
+ * Set YTDLP_COOKIES to a file path, raw Netscape cookie text, or the
+ * base64 form of that text.
+ * ------------------------------------------------------------------ */
+const COOKIES_PATH = (() => {
+  const raw = (process.env.YTDLP_COOKIES || '').trim();
+  if (!raw) return null;
+  try {
+    if (!raw.includes('\n') && fs.existsSync(raw)) return raw;
+    let text = raw;
+    if (!text.startsWith('# Netscape') && /^[A-Za-z0-9+/=\r\n]+$/.test(text)) {
+      text = Buffer.from(text, 'base64').toString('utf8');
+    }
+    if (!text.includes('\t')) return null;
+    const file = path.join(TMP_DIR, 'cookies.txt');
+    fs.writeFileSync(file, text);
+    return file;
+  } catch (err) {
+    console.error('Could not prepare YTDLP_COOKIES:', err?.message || err);
+    return null;
+  }
+})();
+
 // Where finished videos land. Override with DOWNLOAD_DIR if Windows sends
 // your Downloads folder somewhere unusual (for example into OneDrive).
 function detectSaveDir() {
@@ -162,6 +188,7 @@ function baseOptions(extra = {}) {
     noColor: true,
     socketTimeout: 20,
     retries: 2,
+    ...(COOKIES_PATH ? { cookies: COOKIES_PATH } : {}),
     ...rest,
     rawArgs: ['--js-runtimes', `node:${process.execPath}`, ...rawArgs],
   };
@@ -239,6 +266,7 @@ async function saveToDownloads(file, filename) {
 function friendlyError(err) {
   const msg = String(err?.message || err || '');
   const rules = [
+    [/sign in to confirm you.?re not a bot|confirm you.?re not a bot/i, 'YouTube is temporarily asking this server to prove it is not a bot. I tried several connection methods — wait a minute and try again.'],
     [/sign in to confirm|requires authentication|private video/i, 'This video needs sign-in or is private. Use a public link instead.'],
     [/video unavailable|this video is unavailable|removed/i, 'This video is unavailable. It may have been removed.'],
     [/unsupported url/i, 'That link is not supported. Copy the direct video link and try again.'],
@@ -275,10 +303,11 @@ function publicJob(job) {
 // client while another client works. Try several clients before giving up.
 const RETRY_VARIANTS = [
   {},
-  { extractorArgs: { youtube: ['player_client=android'] } },
-  { extractorArgs: { youtube: ['player_client=web_safari'] } },
   { extractorArgs: { youtube: ['player_client=tv_embedded'] } },
+  { extractorArgs: { youtube: ['player_client=android_vr'] } },
+  { extractorArgs: { youtube: ['player_client=web_embedded'] } },
   { extractorArgs: { youtube: ['player_client=ios'] } },
+  { extractorArgs: { youtube: ['player_client=web_safari'] } },
   // Last resort: one progressive stream (no DASH merge, no separate audio URL).
   { progressive: true },
 ];
@@ -291,9 +320,6 @@ function progressiveFormat(quality) {
     : 'best[ext=mp4]/best';
 }
 
-const BROWSER_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
 async function clearTempFor(jobId) {
   const entries = await fsp.readdir(TMP_DIR).catch(() => []);
   await Promise.all(
@@ -304,7 +330,8 @@ async function clearTempFor(jobId) {
 }
 
 function isBlockedMediaError(err) {
-  return /403|forbidden|unable to download video data/i.test(String(err?.message || err));
+  const msg = String(err?.message || err);
+  return /403|forbidden|unable to download video data|sign in to confirm|not a bot|player response|requested format is not available|failed to extract/i.test(msg);
 }
 
 async function runJob(job) {
@@ -312,7 +339,6 @@ async function runJob(job) {
   job.status = 'preparing';
 
   try {
-    const isYouTube = /youtube\.com|youtu\.be/i.test(job.url);
     let lastError = null;
 
     for (let attempt = 0; attempt < RETRY_VARIANTS.length; attempt += 1) {
@@ -333,9 +359,6 @@ async function runJob(job) {
             if (p.speed_str) job.speed = p.speed_str;
             if (p.eta_str) job.eta = p.eta_str;
           },
-          ...(isYouTube
-            ? { userAgent: BROWSER_UA, addHeaders: { Referer: 'https://www.youtube.com/' } }
-            : {}),
           ...variantOptions,
           ...(job.quality === 'audio'
             ? { extractAudio: true, audioFormat: 'mp3' }
@@ -371,7 +394,8 @@ async function runJob(job) {
       } catch (err) {
         lastError = err;
         if (!isBlockedMediaError(err) || attempt === RETRY_VARIANTS.length - 1) break;
-        console.warn(`[job ${job.id}] stream blocked on attempt ${attempt + 1}; trying another client…`);
+        console.warn(`[job ${job.id}] attempt ${attempt + 1} blocked; trying another client…`);
+        await new Promise((resolve) => setTimeout(resolve, 1200));
       }
     }
 
@@ -425,6 +449,7 @@ app.get('/api/health', (_req, res) => {
     ffmpeg: Boolean(ffmpegBin),
     saveDir: SAVE_DIR,
     hosted: HOSTED,
+    cookies: Boolean(COOKIES_PATH),
     maxConcurrent: MAX_CONCURRENT_JOBS,
   });
 });
