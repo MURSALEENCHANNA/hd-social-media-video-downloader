@@ -4,8 +4,6 @@ const els = {
   form: $('url-form'),
   input: $('video-url'),
   fetchBtn: $('fetch-btn'),
-  hint: $('platform-hint'),
-  saveLocation: $('save-location'),
   qualityBlock: $('quality-block'),
   preview: $('preview'),
   thumb: $('thumb'),
@@ -143,7 +141,6 @@ function setPlatform(platform) {
   document.querySelectorAll('.platform').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.platform === platform);
   });
-  els.hint.textContent = HINTS[platform];
 }
 
 function setQuality(quality) {
@@ -394,7 +391,6 @@ api('/api/health')
     els.engineText.textContent = online
       ? `${health.youtube}${health.ffmpeg ? ' • FFmpeg ready' : ' • FFmpeg missing'}`
       : 'Engine unavailable — run npm run setup';
-    if (health.saveDir) els.saveLocation.textContent = `Finished videos go to: ${health.saveDir}`;
   })
   .catch(() => {
     els.enginePill.classList.add('offline');

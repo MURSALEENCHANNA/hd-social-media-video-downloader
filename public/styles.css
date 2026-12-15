@@ -196,15 +196,14 @@ body {
   width: 22px; height: 22px;
   display: grid; place-items: center;
   border-radius: 6px;
-  font-size: 12px;
-  font-weight: 800;
   color: #fff;
   flex: none;
 }
-.p-logo.yt { background: #ff3b30; font-size: 10px; }
-.p-logo.ig { background: linear-gradient(135deg, #feda75, #d62976 55%, #4f5bd5); }
-.p-logo.tt { background: #010101; color: #25f4ee; text-shadow: 1px 1px 0 #fe2c55; font-size: 15px; }
-.p-logo.sc { background: #fffc00; font-size: 12px; }
+.p-logo svg { width: 14px; height: 14px; display: block; }
+.p-logo.yt { background: #ff0033; }
+.p-logo.ig { background: radial-gradient(circle at 30% 110%, #feda75 0%, #d62976 45%, #962fbf 70%, #4f5bd5 100%); }
+.p-logo.tt { background: #010101; }
+.p-logo.sc { background: #fffc00; color: #16181d; }
 
 .url-form {
   display: flex;
@@ -521,9 +520,10 @@ body {
 .step strong { display: block; margin: 8px 0 4px; font-size: 13px; }
 .step p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 
-.footer { margin-top: 34px; text-align: center; color: #6e7891; font-size: 11.5px; line-height: 1.6; }
-.footer p { margin: 3px 0; }
-.footer-sub { color: #4f5870; }
+.footer { margin-top: 38px; text-align: center; line-height: 1.6; }
+.footer-brand { margin: 0 0 4px; color: #97a3bd; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.footer-brand strong { color: #fff; }
+.footer-copy { margin: 0; color: #59637a; font-size: 11.5px; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 720px) {
