@@ -1,0 +1,21 @@
+{
+  "name": "hd-video-grabber",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local web app for downloading public videos from YouTube, Instagram, TikTok and Snapchat Spotlight in HD / 2K.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "setup": "node setup.js"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/core": "^8.6.2",
+    "express": "^5.3.0",
+    "ytdlp-nodejs": "^3.4.5"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.2"
+  }
+}

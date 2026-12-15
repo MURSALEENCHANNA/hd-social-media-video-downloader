@@ -1,0 +1,515 @@
+import express from 'express';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { YtDlp, helpers } from 'ytdlp-nodejs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const TMP_DIR = path.join(os.tmpdir(), 'hd-video-grabber');
+const PORT = Number(process.env.PORT) || 3000;
+
+await fsp.mkdir(TMP_DIR, { recursive: true });
+
+// Where finished videos land. Override with DOWNLOAD_DIR if Windows sends
+// your Downloads folder somewhere unusual (for example into OneDrive).
+function detectSaveDir() {
+  if (process.env.DOWNLOAD_DIR) return process.env.DOWNLOAD_DIR;
+  const standard = path.join(os.homedir(), 'Downloads');
+  if (fs.existsSync(standard)) return standard;
+  return path.join(os.tmpdir(), 'hd-video-grabber-saved');
+}
+
+const SAVE_DIR = detectSaveDir();
+await fsp.mkdir(SAVE_DIR, { recursive: true });
+
+/* ------------------------------------------------------------------ *
+ * Binary discovery. The npm package ships the yt-dlp executable and
+ * `npm run setup` can fetch FFmpeg on machines that do not have it.
+ * ------------------------------------------------------------------ */
+const localBinDir = path.join(__dirname, 'node_modules', 'ytdlp-nodejs', 'bin');
+const exe = (name) => name + (process.platform === 'win32' ? '.exe' : '');
+
+function resolveBinary(found, name) {
+  if (found && fs.existsSync(found)) return found;
+  const local = path.join(localBinDir, exe(name));
+  return fs.existsSync(local) ? local : undefined;
+}
+
+const ytdlpBin = resolveBinary(helpers.findYtdlpBinary(), 'yt-dlp');
+const ffmpegBin = resolveBinary(helpers.findFFmpegBinary(), 'ffmpeg');
+
+if (!ytdlpBin) {
+  console.error('[setup] yt-dlp binary missing. Run: npm run setup');
+}
+if (!ffmpegBin) {
+  console.warn('[setup] FFmpeg missing. HD/2K merging may fail. Run: npm run setup');
+}
+
+const ytdlp = new YtDlp({ binaryPath: ytdlpBin, ffmpegPath: ffmpegBin });
+
+let ytdlpVersion = null;
+try {
+  ytdlpVersion = execFileSync(ytdlpBin, ['--version'], { encoding: 'utf8' }).trim();
+} catch {
+  /* reported by /api/health as null */
+}
+
+/* ------------------------------------------------------------------ *
+ * Download configuration
+ * ------------------------------------------------------------------ */
+const FORMATS = {
+  best: 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best',
+  q2k: 'bestvideo[height<=1440][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1440]+bestaudio/best[height<=1440]/best',
+  q1080: 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best',
+  q720: 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best',
+  audio: 'bestaudio/best',
+};
+
+const ALLOWED_HOSTS = [
+  'youtube.com',
+  'youtu.be',
+  'youtube-nocookie.com',
+  'instagram.com',
+  'ig.me',
+  'tiktok.com',
+  'snapchat.com',
+];
+
+const MAX_CONCURRENT_JOBS = 3;
+const MAX_STORED_JOBS = 100;
+const JOB_TTL_MS = 60 * 60 * 1000;
+
+const jobs = new Map();
+let activeJobs = 0;
+
+function baseOptions(extra = {}) {
+  const { rawArgs = [], ...rest } = extra;
+  return {
+    noPlaylist: true,
+    noWarnings: true,
+    noColor: true,
+    socketTimeout: 20,
+    retries: 2,
+    ...rest,
+    rawArgs: ['--js-runtimes', `node:${process.execPath}`, ...rawArgs],
+  };
+}
+
+function parseUrl(raw) {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    throw Object.assign(new Error('Paste a video link first.'), { status: 400 });
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 2048) {
+    throw Object.assign(new Error('That link is too long.'), { status: 400 });
+  }
+
+  let url;
+  try {
+    url = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+  } catch {
+    throw Object.assign(new Error('That does not look like a valid link.'), { status: 400 });
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw Object.assign(new Error('Only http and https links are supported.'), { status: 400 });
+  }
+
+  const host = url.hostname.toLowerCase();
+  const allowed = ALLOWED_HOSTS.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`),
+  );
+  if (!allowed) {
+    throw Object.assign(
+      new Error('Only YouTube, Instagram, TikTok and Snapchat links are supported.'),
+      { status: 400 },
+    );
+  }
+
+  return { url: url.toString(), host };
+}
+
+function platformFor(host) {
+  if (host.includes('youtube') || host === 'youtu.be') return 'youtube';
+  if (host.includes('instagram') || host === 'ig.me') return 'instagram';
+  if (host.includes('tiktok')) return 'tiktok';
+  if (host.includes('snapchat')) return 'snapchat';
+  return 'video';
+}
+
+function sanitizeFilename(name) {
+  return (
+    String(name || 'video')
+      .replace(/[<>:"\\|?*\u0000-\u001f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'video'
+  );
+}
+
+async function uniquePath(target) {
+  const ext = path.extname(target);
+  const base = target.slice(0, target.length - ext.length);
+  let candidate = target;
+  let counter = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = `${base} (${counter++})${ext}`;
+  }
+  return candidate;
+}
+
+async function saveToDownloads(file, filename) {
+  const target = await uniquePath(path.join(SAVE_DIR, filename));
+  await fsp.copyFile(file, target);
+  return target;
+}
+
+function friendlyError(err) {
+  const msg = String(err?.message || err || '');
+  const rules = [
+    [/sign in to confirm|requires authentication|private video/i, 'This video needs sign-in or is private. Use a public link instead.'],
+    [/video unavailable|this video is unavailable|removed/i, 'This video is unavailable. It may have been removed.'],
+    [/unsupported url/i, 'That link is not supported. Copy the direct video link and try again.'],
+    [/unable to extract|unable to download webpage/i, 'The site blocked metadata extraction. Try again in a moment.'],
+    [/403|forbidden|unable to download video data/i, 'The site blocked this stream (403). I retried with several connection methods — try another link or wait a minute.'],
+    [/429|too many requests|rate limit/i, 'The site is rate-limiting requests. Wait a minute and try again.'],
+    [/ip address is blocked|blocked from accessing/i, 'This site is blocking requests from your network. Try another link or network.'],
+    [/ffmpeg|postprocess|merging/i, 'Could not merge the HD streams. Run `npm run setup` to install FFmpeg, then retry.'],
+    [/drm|protected/i, 'This video is protected and cannot be downloaded.'],
+    [/network|econn|timeout|timed out|socket/i, 'Network error. Check your connection and try again.'],
+  ];
+  for (const [pattern, text] of rules) {
+    if (pattern.test(msg)) return text;
+  }
+  return msg.split('\n')[0].slice(0, 300) || 'Something went wrong. Please try again.';
+}
+
+function publicJob(job) {
+  return {
+    id: job.id,
+    status: job.status,
+    progress: job.progress,
+    speed: job.speed || null,
+    eta: job.eta || null,
+    filename: job.filename || null,
+    savedPath: job.savedPath || null,
+    size: job.size || null,
+    quality: job.quality,
+    error: job.error || null,
+  };
+}
+
+// YouTube sometimes answers a 403 for the media URL chosen by one player
+// client while another client works. Try several clients before giving up.
+const RETRY_VARIANTS = [
+  {},
+  { extractorArgs: { youtube: ['player_client=android'] } },
+  { extractorArgs: { youtube: ['player_client=web_safari'] } },
+  { extractorArgs: { youtube: ['player_client=tv_embedded'] } },
+  { extractorArgs: { youtube: ['player_client=ios'] } },
+  // Last resort: one progressive stream (no DASH merge, no separate audio URL).
+  { progressive: true },
+];
+
+function progressiveFormat(quality) {
+  if (quality === 'audio') return 'bestaudio/best';
+  const cap = { q2k: 1440, q1080: 1080, q720: 720 }[quality];
+  return cap
+    ? `best[height<=${cap}][ext=mp4]/best[height<=${cap}]/best`
+    : 'best[ext=mp4]/best';
+}
+
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+async function clearTempFor(jobId) {
+  const entries = await fsp.readdir(TMP_DIR).catch(() => []);
+  await Promise.all(
+    entries
+      .filter((name) => name.startsWith(`${jobId}.`))
+      .map((name) => fsp.rm(path.join(TMP_DIR, name), { force: true }).catch(() => {})),
+  );
+}
+
+function isBlockedMediaError(err) {
+  return /403|forbidden|unable to download video data/i.test(String(err?.message || err));
+}
+
+async function runJob(job) {
+  activeJobs += 1;
+  job.status = 'preparing';
+
+  try {
+    const isYouTube = /youtube\.com|youtu\.be/i.test(job.url);
+    let lastError = null;
+
+    for (let attempt = 0; attempt < RETRY_VARIANTS.length; attempt += 1) {
+      try {
+        await clearTempFor(job.id);
+        const { progressive, ...variantOptions } = RETRY_VARIANTS[attempt];
+
+        const options = baseOptions({
+          format: progressive ? progressiveFormat(job.quality) : FORMATS[job.quality],
+          mergeOutputFormat: 'mp4',
+          output: path.join(TMP_DIR, `${job.id}.%(ext)s`).replace(/\\/g, '/'),
+          retries: 3,
+          fragmentRetries: 3,
+          extractorRetries: 3,
+          onProgress: (p) => {
+            if (!p) return;
+            if (Number.isFinite(p.percentage)) job.progress = Math.min(99, Math.round(p.percentage));
+            if (p.speed_str) job.speed = p.speed_str;
+            if (p.eta_str) job.eta = p.eta_str;
+          },
+          ...(isYouTube
+            ? { userAgent: BROWSER_UA, addHeaders: { Referer: 'https://www.youtube.com/' } }
+            : {}),
+          ...variantOptions,
+          ...(job.quality === 'audio'
+            ? { extractAudio: true, audioFormat: 'mp3' }
+            : {}),
+        });
+
+        job.status = attempt === 0 ? 'downloading' : 'retrying';
+        const result = await ytdlp.downloadAsync(job.url, options);
+        const file = (result.filePaths || []).find((p) => p && fs.existsSync(p));
+        if (!file) throw new Error('Download finished but no file was produced.');
+
+        const meta = (result.info || []).find((item) => item?.title) || {};
+        const ext = path.extname(file).slice(1) || 'mp4';
+        job.file = file;
+        job.filename = `${sanitizeFilename(meta.title || job.title || 'video')}.${ext}`;
+        job.size = fs.statSync(file).size;
+        try {
+          job.savedPath = await saveToDownloads(file, job.filename);
+        } catch (saveErr) {
+          // The browser-download fallback still works if the folder is locked.
+          console.error(`[job ${job.id}] could not save to Downloads:`, saveErr?.message || saveErr);
+        }
+        job.progress = 100;
+        job.status = 'done';
+        return;
+      } catch (err) {
+        lastError = err;
+        if (!isBlockedMediaError(err) || attempt === RETRY_VARIANTS.length - 1) break;
+        console.warn(`[job ${job.id}] stream blocked on attempt ${attempt + 1}; trying another client…`);
+      }
+    }
+
+    job.status = 'error';
+    job.error = friendlyError(lastError);
+    console.error(`[job ${job.id}]`, lastError?.message || lastError);
+  } finally {
+    activeJobs -= 1;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * HTTP API
+ * ------------------------------------------------------------------ */
+const app = express();
+app.disable('x-powered-by');
+
+// The packaged Android app runs from its own origin, so allow cross-origin API calls.
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+app.use(express.json({ limit: '16kb' }));
+
+// Lightweight per-IP throttle for the API only.
+const hits = new Map();
+app.use('/api', (req, res, next) => {
+  // Progress polling is frequent by design and does no expensive work.
+  const requestPath = req.originalUrl.split('?')[0];
+  if (req.method === 'GET' && /^\/api\/jobs\/[^/]+$/.test(requestPath)) return next();
+
+  const key = req.ip || 'unknown';
+  const now = Date.now();
+  const recent = (hits.get(key) || []).filter((t) => now - t < 60_000);
+  if (recent.length >= 60) {
+    return res.status(429).json({ error: 'Too many requests. Please slow down.' });
+  }
+  recent.push(now);
+  hits.set(key, recent);
+  if (hits.size > 500) hits.clear();
+  next();
+});
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    youtube: ytdlpVersion ? `yt-dlp ${ytdlpVersion}` : 'engine unavailable',
+    ffmpeg: Boolean(ffmpegBin),
+    saveDir: SAVE_DIR,
+    maxConcurrent: MAX_CONCURRENT_JOBS,
+  });
+});
+
+app.get('/api/info', async (req, res) => {
+  let parsed;
+  try {
+    parsed = parseUrl(req.query.url);
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message });
+  }
+
+  try {
+    const info = await ytdlp.getInfoAsync(
+      parsed.url,
+      baseOptions({ flatPlaylist: true, noCookiesFromBrowser: true }),
+    );
+
+    if (info?._type === 'playlist' || Array.isArray(info?.entries)) {
+      return res.status(400).json({
+        error: 'Playlists and channels are not supported. Open a single video instead.',
+      });
+    }
+
+    const formats = Array.isArray(info.formats) ? info.formats : [];
+    const heights = formats
+      .map((f) => Number(f.height))
+      .filter((h) => Number.isFinite(h) && h > 0);
+    const maxHeight = heights.length ? Math.max(...heights) : 0;
+    const protectedVideo =
+      Boolean(info._has_drm) || formats.some((f) => f.has_drm === true);
+
+    if (protectedVideo) {
+      return res.status(400).json({ error: 'This video is DRM-protected and cannot be downloaded.' });
+    }
+    if (formats.length === 0) {
+      return res.status(400).json({ error: 'No downloadable video formats were found for this link.' });
+    }
+
+    const thumbs = Array.isArray(info.thumbnails) ? info.thumbnails : [];
+    const thumbnail = info.thumbnail || thumbs.at(-1)?.url || null;
+
+    res.json({
+      platform: platformFor(parsed.host),
+      id: info.id || null,
+      title: info.title || 'Untitled video',
+      uploader: info.uploader || info.channel || null,
+      duration: Number(info.duration) || 0,
+      thumbnail,
+      maxHeight,
+      qualities: {
+        best: true,
+        q2k: heights.some((h) => h >= 1440),
+        q1080: heights.some((h) => h >= 1080),
+        q720: heights.some((h) => h >= 720),
+        audio: formats.some((f) => f.acodec && f.acodec !== 'none') || formats.length > 0,
+      },
+    });
+  } catch (err) {
+    console.error('[info]', err?.message || err);
+    res.status(502).json({ error: friendlyError(err) });
+  }
+});
+
+app.post('/api/jobs', async (req, res) => {
+  let parsed;
+  try {
+    parsed = parseUrl(req.body?.url);
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message });
+  }
+
+  const quality = Object.hasOwn(FORMATS, req.body?.quality) ? req.body.quality : 'q1080';
+  if (activeJobs >= MAX_CONCURRENT_JOBS) {
+    return res.status(503).json({ error: 'A few downloads are already running. Try again in a moment.' });
+  }
+
+  if (jobs.size >= MAX_STORED_JOBS) {
+    const oldest = [...jobs.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0];
+    if (oldest) {
+      if (oldest[1].file) fsp.rm(oldest[1].file, { force: true }).catch(() => {});
+      jobs.delete(oldest[0]);
+    }
+  }
+
+  const id = crypto.randomUUID();
+  const job = {
+    id,
+    url: parsed.url,
+    quality,
+    title: String(req.body?.title || '').slice(0, 200),
+    status: 'queued',
+    progress: 0,
+    createdAt: Date.now(),
+    file: null,
+    filename: null,
+    savedPath: null,
+    size: null,
+    error: null,
+  };
+  jobs.set(id, job);
+  res.status(202).json({ id });
+
+  runJob(job);
+});
+
+app.get('/api/jobs/:id', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Download not found.' });
+  res.json(publicJob(job));
+});
+
+app.get('/api/jobs/:id/file', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job || job.status !== 'done' || !job.file || !fs.existsSync(job.file)) {
+    return res.status(404).json({ error: 'File is not ready or has expired.' });
+  }
+  res.download(job.file, job.filename || 'video.mp4');
+});
+
+app.post('/api/jobs/:id/reveal', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job || !job.savedPath || !fs.existsSync(job.savedPath)) {
+    return res.status(404).json({ error: 'Saved file not found.' });
+  }
+
+  try {
+    if (process.platform === 'win32') {
+      spawn('explorer', [`/select,${job.savedPath}`], { detached: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', ['-R', job.savedPath], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [path.dirname(job.savedPath)], { detached: true, stdio: 'ignore' }).unref();
+    }
+    res.json({ ok: true, path: job.savedPath });
+  } catch {
+    res.status(500).json({ error: 'Could not open the folder.' });
+  }
+});
+
+app.use(express.static(PUBLIC_DIR, { index: 'index.html', maxAge: 0 }));
+
+app.get('/{*path}', (_req, res) => {
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+});
+
+// Housekeeping: forget old jobs and their temporary files.
+setInterval(() => {
+  const cutoff = Date.now() - JOB_TTL_MS;
+  for (const [id, job] of jobs) {
+    if (job.createdAt < cutoff && job.status !== 'downloading' && job.status !== 'preparing') {
+      if (job.file) fsp.rm(job.file, { force: true }).catch(() => {});
+      jobs.delete(id);
+    }
+  }
+}, 10 * 60 * 1000).unref();
+
+app.listen(PORT, () => {
+  console.log(`\n  HD Video Grabber ready at http://localhost:${PORT}`);
+  console.log(`  Engine: ${ytdlpVersion ? `yt-dlp ${ytdlpVersion}` : 'not found'}`);
+  console.log(`  FFmpeg: ${ffmpegBin ? 'available' : 'missing (run npm run setup)'}`);
+  console.log(`  Saves to: ${SAVE_DIR}\n`);
+});
