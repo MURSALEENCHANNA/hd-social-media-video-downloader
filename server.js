@@ -13,6 +13,15 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const TMP_DIR = path.join(os.tmpdir(), 'hd-video-grabber');
 const PORT = Number(process.env.PORT) || 3000;
 
+// On hosted deployments (Railway/Render/Fly) the server is not the visitor's
+// PC, so "Saved to Downloads" and the folder buttons make no sense there.
+const HOSTED = Boolean(
+  process.env.RAILWAY_ENVIRONMENT ||
+    process.env.RENDER ||
+    process.env.FLY_APP_NAME ||
+    process.env.HOSTED === '1',
+);
+
 await fsp.mkdir(TMP_DIR, { recursive: true });
 
 // Where finished videos land. Override with DOWNLOAD_DIR if Windows sends
@@ -255,7 +264,7 @@ function publicJob(job) {
     speed: job.speed || null,
     eta: job.eta || null,
     filename: job.filename || null,
-    savedPath: job.savedPath || null,
+    savedPath: HOSTED ? null : job.savedPath || null,
     size: job.size || null,
     quality: job.quality,
     error: job.error || null,
@@ -348,11 +357,13 @@ async function runJob(job) {
         job.file = file;
         job.filename = `${sanitizeFilename(meta.title || job.title || 'video')}.${ext}`;
         job.size = fs.statSync(file).size;
-        try {
-          job.savedPath = await saveToDownloads(file, job.filename);
-        } catch (saveErr) {
-          // The browser-download fallback still works if the folder is locked.
-          console.error(`[job ${job.id}] could not save to Downloads:`, saveErr?.message || saveErr);
+        if (!HOSTED) {
+          try {
+            job.savedPath = await saveToDownloads(file, job.filename);
+          } catch (saveErr) {
+            // The browser-download fallback still works if the folder is locked.
+            console.error(`[job ${job.id}] could not save to Downloads:`, saveErr?.message || saveErr);
+          }
         }
         job.progress = 100;
         job.status = 'done';
@@ -413,6 +424,7 @@ app.get('/api/health', (_req, res) => {
     youtube: ytdlpVersion ? `yt-dlp ${ytdlpVersion}` : 'engine unavailable',
     ffmpeg: Boolean(ffmpegBin),
     saveDir: SAVE_DIR,
+    hosted: HOSTED,
     maxConcurrent: MAX_CONCURRENT_JOBS,
   });
 });
