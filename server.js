@@ -309,6 +309,8 @@ function friendlyError(err) {
     [/video unavailable|this video is unavailable|removed/i, 'This video is unavailable. It may have been removed.'],
     [/unsupported url/i, 'That link is not supported. Copy the direct video link and try again.'],
     [/requested format is not available/i, 'That quality is not available for this video. Try another quality.'],
+    [/could not resolve|failed to resolve|getaddrinfo|could not contact dns/i, 'Could not reach the site (DNS lookup failed). Check the server\'s internet connection and try again.'],
+    [/unable to extract next\.js data/i, 'Snapchat changed its page format, so this link cannot be read right now. Snapchat downloads are temporarily unavailable.'],
     [/unable to extract|unable to download webpage/i, 'The site blocked metadata extraction. Try again in a moment.'],
     [/403|forbidden|unable to download video data/i, 'The site blocked this stream (403). I retried with several connection methods — try another link or wait a minute.'],
     [/429|too many requests|rate limit/i, 'The site is rate-limiting requests. Wait a minute and try again.'],
