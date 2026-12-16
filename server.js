@@ -24,28 +24,63 @@ const HOSTED = Boolean(
 
 await fsp.mkdir(TMP_DIR, { recursive: true });
 
+const COMMIT = (process.env.RAILWAY_GIT_COMMIT_SHA || process.env.APP_COMMIT || '')
+  .trim()
+  .slice(0, 40) || null;
+
 /* ------------------------------------------------------------------ *
  * Optional YouTube cookies. Datacenter IPs (Railway, Render, Fly) are
  * frequently hit with "Sign in to confirm you're not a bot". Supplying
- * a cookies.txt (exported from a throwaway Google account) fixes that.
+ * a cookies.txt exported from an account you control fixes that.
  * Set YTDLP_COOKIES to a file path, raw Netscape cookie text, or the
- * base64 form of that text.
+ * base64 form of that text. Cookie values are never logged or returned
+ * by the API - only a boolean status is exposed.
  * ------------------------------------------------------------------ */
+let COOKIES_STATUS = 'not-set';
 const COOKIES_PATH = (() => {
-  const raw = (process.env.YTDLP_COOKIES || '').trim();
+  let raw = (process.env.YTDLP_COOKIES || '').trim();
   if (!raw) return null;
   try {
-    if (!raw.includes('\n') && fs.existsSync(raw)) return raw;
-    let text = raw;
-    if (!text.startsWith('# Netscape') && /^[A-Za-z0-9+/=\r\n]+$/.test(text)) {
-      text = Buffer.from(text, 'base64').toString('utf8');
+    // Tolerate values pasted into dashboards with surrounding quotes.
+    if (
+      (raw.startsWith('"') && raw.endsWith('"')) ||
+      (raw.startsWith("'") && raw.endsWith("'"))
+    ) {
+      raw = raw.slice(1, -1).trim();
     }
-    if (!text.includes('\t')) return null;
+    if (!raw.includes('\n') && fs.existsSync(raw)) {
+      COOKIES_STATUS = 'file';
+      return raw;
+    }
+
+    let text = raw;
+    if (!text.startsWith('# Netscape')) {
+      // Base64 is the usual way to paste cookies.txt into an env dashboard.
+      const compact = text.replace(/\s+/g, '');
+      if (/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+        const decoded = Buffer.from(compact, 'base64').toString('utf8');
+        if (decoded.includes('\t')) text = decoded;
+      }
+    }
+    if (!text.includes('\t')) {
+      COOKIES_STATUS = 'invalid';
+      console.warn('[cookies] YTDLP_COOKIES is set but is not a valid Netscape cookie file; ignoring it.');
+      return null;
+    }
+
     const file = path.join(TMP_DIR, 'cookies.txt');
-    fs.writeFileSync(file, text);
+    fs.writeFileSync(file, text, { mode: 0o600 });
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      /* Windows does not support POSIX file modes. */
+    }
+    COOKIES_STATUS = 'loaded';
     return file;
   } catch (err) {
-    console.error('Could not prepare YTDLP_COOKIES:', err?.message || err);
+    COOKIES_STATUS = 'error';
+    // Never include the variable's value in logs.
+    console.error('[cookies] Could not prepare YTDLP_COOKIES:', err?.message || err);
     return null;
   }
 })();
@@ -180,6 +215,8 @@ const JOB_TTL_MS = 60 * 60 * 1000;
 const jobs = new Map();
 let activeJobs = 0;
 
+const PROXY = (process.env.YTDLP_PROXY || '').trim();
+
 function baseOptions(extra = {}) {
   const { rawArgs = [], ...rest } = extra;
   return {
@@ -189,6 +226,7 @@ function baseOptions(extra = {}) {
     socketTimeout: 20,
     retries: 2,
     ...(COOKIES_PATH ? { cookies: COOKIES_PATH } : {}),
+    ...(PROXY ? { proxy: PROXY } : {}),
     ...rest,
     rawArgs: ['--js-runtimes', `node:${process.execPath}`, ...rawArgs],
   };
@@ -266,22 +304,32 @@ async function saveToDownloads(file, filename) {
 function friendlyError(err) {
   const msg = String(err?.message || err || '');
   const rules = [
-    [/sign in to confirm you.?re not a bot|confirm you.?re not a bot/i, 'YouTube is temporarily asking this server to prove it is not a bot. I tried several connection methods — wait a minute and try again.'],
+    [/sign in to confirm you.?re not a bot|confirm you.?re not a bot/i, 'YouTube refused this request with a bot check. This is usually short-lived — wait a minute and try again.'],
     [/sign in to confirm|requires authentication|private video/i, 'This video needs sign-in or is private. Use a public link instead.'],
     [/video unavailable|this video is unavailable|removed/i, 'This video is unavailable. It may have been removed.'],
     [/unsupported url/i, 'That link is not supported. Copy the direct video link and try again.'],
+    [/requested format is not available/i, 'That quality is not available for this video. Try another quality.'],
     [/unable to extract|unable to download webpage/i, 'The site blocked metadata extraction. Try again in a moment.'],
     [/403|forbidden|unable to download video data/i, 'The site blocked this stream (403). I retried with several connection methods — try another link or wait a minute.'],
     [/429|too many requests|rate limit/i, 'The site is rate-limiting requests. Wait a minute and try again.'],
     [/ip address is blocked|blocked from accessing/i, 'This site is blocking requests from your network. Try another link or network.'],
     [/ffmpeg|postprocess|merging/i, 'Could not merge the HD streams. Run `npm run setup` to install FFmpeg, then retry.'],
+    [/no file was produced|empty file|file is empty/i, 'The download finished without a usable video file. Please try again.'],
     [/drm|protected/i, 'This video is protected and cannot be downloaded.'],
     [/network|econn|timeout|timed out|socket/i, 'Network error. Check your connection and try again.'],
   ];
   for (const [pattern, text] of rules) {
     if (pattern.test(msg)) return text;
   }
-  return msg.split('\n')[0].slice(0, 300) || 'Something went wrong. Please try again.';
+  // Strip technical wrappers so the UI never shows a misleading "success"
+  // line from a tool wrapper, only a plain, useful message.
+  const cleaned = msg
+    .split('\n')[0]
+    .replace(/^yt-dlp exited with code \d+:\s*/i, '')
+    .replace(/^ERROR:\s*/i, '')
+    .trim()
+    .slice(0, 300);
+  return cleaned || 'Something went wrong. Please try again.';
 }
 
 function publicJob(job) {
@@ -299,15 +347,19 @@ function publicJob(job) {
   };
 }
 
-// YouTube sometimes answers a 403 for the media URL chosen by one player
-// client while another client works. Try several clients before giving up.
+// YouTube sometimes answers a 403 or a bot-check for the media URL chosen by
+// one player client while another client works. Datacenter IPs (Railway et al.)
+// hit this most; try several clients before giving up.
 const RETRY_VARIANTS = [
   {},
   { extractorArgs: { youtube: ['player_client=tv_embedded'] } },
   { extractorArgs: { youtube: ['player_client=android_vr'] } },
   { extractorArgs: { youtube: ['player_client=web_embedded'] } },
+  { extractorArgs: { youtube: ['player_client=tv'] } },
   { extractorArgs: { youtube: ['player_client=ios'] } },
   { extractorArgs: { youtube: ['player_client=web_safari'] } },
+  { extractorArgs: { youtube: ['player_client=web_creator'] } },
+  { extractorArgs: { youtube: ['player_client=mweb'] } },
   // Last resort: one progressive stream (no DASH merge, no separate audio URL).
   { progressive: true },
 ];
@@ -318,6 +370,43 @@ function progressiveFormat(quality) {
   return cap
     ? `best[height<=${cap}][ext=mp4]/best[height<=${cap}]/best`
     : 'best[ext=mp4]/best';
+}
+
+const RETRY_BASE_MS = 600;
+const RETRY_CAP_MS = 4000;
+const INFO_RETRY_LIMIT = 6;
+
+// Exponential backoff with jitter, capped so a blocked request does not
+// keep a visitor waiting forever.
+function retryDelay(attempt) {
+  const base = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** attempt);
+  return base + Math.floor(Math.random() * 300);
+}
+
+// The "Get video" step (metadata) hits the same YouTube bot-check as the
+// download itself. Without retries here the UI fails before the job even
+// starts, so rotate player clients for metadata too.
+async function getInfoWithRetry(url, platform) {
+  const variants = RETRY_VARIANTS.filter((variant) => !variant.progressive);
+  const usable = platform === 'youtube' ? variants.slice(0, INFO_RETRY_LIMIT) : [{}, {}, {}];
+  let lastError = null;
+
+  for (let attempt = 0; attempt < usable.length; attempt += 1) {
+    try {
+      return await ytdlp.getInfoAsync(
+        url,
+        baseOptions({ flatPlaylist: true, noCookiesFromBrowser: true, ...usable[attempt] }),
+      );
+    } catch (err) {
+      lastError = err;
+      if (!isBlockedMediaError(err) || attempt === usable.length - 1) break;
+      const wait = retryDelay(attempt);
+      console.warn(`[info] attempt ${attempt + 1} blocked; retrying in ${Math.round(wait / 1000)}s…`);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+
+  throw lastError;
 }
 
 async function clearTempFor(jobId) {
@@ -395,7 +484,7 @@ async function runJob(job) {
         lastError = err;
         if (!isBlockedMediaError(err) || attempt === RETRY_VARIANTS.length - 1) break;
         console.warn(`[job ${job.id}] attempt ${attempt + 1} blocked; trying another client…`);
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await new Promise((resolve) => setTimeout(resolve, retryDelay(attempt)));
       }
     }
 
@@ -450,6 +539,9 @@ app.get('/api/health', (_req, res) => {
     saveDir: SAVE_DIR,
     hosted: HOSTED,
     cookies: Boolean(COOKIES_PATH),
+    cookiesStatus: COOKIES_STATUS,
+    proxy: Boolean(PROXY),
+    commit: COMMIT,
     maxConcurrent: MAX_CONCURRENT_JOBS,
   });
 });
@@ -463,10 +555,7 @@ app.get('/api/info', async (req, res) => {
   }
 
   try {
-    const info = await ytdlp.getInfoAsync(
-      parsed.url,
-      baseOptions({ flatPlaylist: true, noCookiesFromBrowser: true }),
-    );
+    const info = await getInfoWithRetry(parsed.url, platformFor(parsed.host));
 
     if (info?._type === 'playlist' || Array.isArray(info?.entries)) {
       return res.status(400).json({
@@ -611,5 +700,14 @@ app.listen(PORT, () => {
   console.log(`\n  HD Video Grabber ready at http://localhost:${PORT}`);
   console.log(`  Engine: ${ytdlpVersion ? `yt-dlp ${ytdlpVersion}` : 'not found'}`);
   console.log(`  FFmpeg: ${ffmpegBin ? 'available' : 'missing (run npm run setup)'}`);
+  const cookieLabel =
+    {
+      'not-set': 'not configured',
+      loaded: 'loaded (hidden)',
+      file: 'file (hidden)',
+      invalid: 'invalid value ignored',
+      error: 'could not load',
+    }[COOKIES_STATUS] || 'not configured';
+  console.log(`  Cookies: ${cookieLabel}`);
   console.log(`  Saves to: ${SAVE_DIR}\n`);
 });
